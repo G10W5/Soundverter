@@ -1,0 +1,11 @@
+PySide6>=6.5
+yt-dlp>=2026.07.01
+pycryptodome>=3.20
+# ffmpeg is required system-wide (used by yt-dlp's FFmpegExtractAudio).
+#   Windows: https://www.gyan.dev/ffmpeg/builds/  (or `winget install ffmpeg`)
+#   macOS:   brew install ffmpeg
+#   Linux:   sudo apt install ffmpeg
+#
+# Browser cookies: make sure you're logged into SoundCloud in your browser.
+# The app auto-detects Firefox/Chrome/Edge/Brave and uses your session cookies
+# to bypass SoundCloud's 403 blocks.

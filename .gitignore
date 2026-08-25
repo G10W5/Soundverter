@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+*.egg-info/
+dist/
+build/
+
+# App resume / output
+playlist_tmp/
+playlist_tmp_*/
+*.zip
+*.mp3
+*.wav
+*.m4a
+*.opus
+sc_song_*/
+SoundCloud\ Downloads/
+
+# Settings / OS
+.DS_Store
+Thumbs.db
+*.log
