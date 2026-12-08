@@ -1,26 +1,22 @@
-# Python
-__pycache__/
-*.py[cod]
-*.pyo
-.venv/
-venv/
-env/
-*.egg-info/
-dist/
-build/
+# Rust / Cargo
+/target/
+**/*.rs.bk
+*.pdb
+*.exe
+!release/*.exe
 
 # App resume / output
 playlist_tmp/
 playlist_tmp_*/
+sc_song_*/
 *.zip
 *.mp3
 *.wav
 *.m4a
 *.opus
-sc_song_*/
-SoundCloud\ Downloads/
+SoundCloud Downloads/
 
-# Settings / OS
+# OS / Editor
 .DS_Store
 Thumbs.db
 *.log

@@ -1,60 +1,38 @@
 # Soundverter
 
-Desktop SoundCloud → MP3 / WAV converter. Paste a track or playlist link → get a file (or a ZIP of a whole playlist). No browser, no uploads — everything runs locally via `yt-dlp` + `ffmpeg`.
+Portable desktop SoundCloud → MP3 / WAV converter written in pure **Rust**. Paste a track or playlist link and get an audio file (or a ZIP of a whole playlist) — **no Python, no `yt-dlp`, no `ffmpeg`, and no browser installs required**.
 
-![Python](https://img.shields.io/badge/python-3.10%2B-blue) ![PySide6](https://img.shields.io/badge/GUI-PySide6-green) ![yt--dlp](https://img.shields.io/badge/powered%20by-yt--dlp-red) ![License](https://img.shields.io/badge/license-MIT-lightgrey)
+Download the single **`Soundverter.exe`** binary from the [Releases](../../releases) tab and run it anywhere on Windows.
 
 ## Features
 
-- **Single track → MP3 / WAV** (MP3: 128/192/256/320 kbps, WAV is lossless)
-- **Playlist → ZIP** — every track converted, bundled as `Playlist Name.zip` with `01 - Title` ordering
-- **Dark theme + line-art background** with a floating card UI
-- **Browser cookies** (Firefox / Chrome / Edge / Brave auto-detected) to bypass SoundCloud `403`/`429` blocks — close the browser, be logged in at soundcloud.com
-- **Resume-safe** — interrupted 180-track runs keep what they already converted. Re-run the same link to continue; already-done tracks are skipped
-- **Rate-limit aware** — `sleep_interval`/`retry_sleep` pacing and `concurrent_fragment_downloads` so playlists don't trigger SoundCloud's `~600 req / 10 min` cap
-- **Live validation** — URL regex, playlist hint, Paste / Clear / Enter-to-convert, elapsed timer, Copy Path, and `QSettings` persistence (output folder, format, quality, browser)
+- **Single portable executable** — zero runtime dependencies; built-in SoundCloud API v2 client, concurrent HLS/progressive downloader, Symphonia decoder, LAME MP3 encoder, and WAV writer.
+- **MP3 & lossless WAV** — MP3 at `128 / 192 / 256 / 320 kbps` (with ID3v2 tags + embedded cover art) or uncompressed 16-bit PCM WAV.
+- **Playlist → ZIP** — batch-hydrates large playlists quickly, numbers tracks (`01 - Title`), and packages them into `Playlist Name.zip`.
+- **Resume-safe playlists** — progress is saved per track in `resume.json` inside `playlist_tmp_<hash>`. Cancelling, closing, or hitting a `429` rate limit preserves already-converted tracks; re-running the same link skips completed tracks without hitting SoundCloud again.
+- **Flexible authentication** —
+  - **Firefox profile snapshot**: reads `soundcloud.com` cookies safely from a temporary copy of `cookies.sqlite` (Firefox can stay open).
+  - **`cookies.txt`**: standard Netscape HTTP cookie file.
+  - **OAuth token**: direct SoundCloud `oauth_token` header.
+- **Polished dark UI** — ember-orange waveform aesthetic (`egui` / `eframe`), live URL validation, Paste/Clear, Enter-to-convert, elapsed timer, Open Folder, Copy Path, and persistent settings.
 
-## Quick start
+## Download
+
+Grab the latest **`Soundverter.exe`** from the [GitHub Releases](../../releases) page — just download and double-click.
+
+## Building from source
+
+Requires Rust (1.85+):
 
 ```bash
-# 1) ffmpeg must be on PATH
-winget install ffmpeg        # Windows
-# brew install ffmpeg        # macOS
-# sudo apt install ffmpeg    # Linux
+# Run tests
+cargo test
 
-# 2) install deps
-pip install -r requirements.txt
-
-# 3) run
-python main.py
+# Build release binary
+cargo build --release
 ```
 
-## Usage
-
-1. Paste a SoundCloud URL (`https://soundcloud.com/artist/track` or `.../artist/sets/playlist`).
-2. Pick output folder, format (MP3/WAV) and quality (MP3 only).
-3. Select **Browser cookies** → choose the browser where you're logged into SoundCloud (close it first).
-4. **Convert Song** or **Convert Playlist (ZIP)**. Playlists show “track X/Y” progress and resume if interrupted.
-
-> **UTM junk?** Pasted links like `?utm_source=clipboard&utm_campaign=...` are stripped automatically.
-
-## Troubleshooting
-
-- **`403 Forbidden`**: close browser, log into SoundCloud, select that browser in the app, wait a few minutes and re-run the same link.
-- **`429 Too Many Requests`**: SoundCloud caps ~600 requests / 10 min. Wait 10–15 min, then re-run the same playlist link — it resumes.
-- **Only 71/180 after a retry**: rate-limit bucket is cumulative. Wait for it to reset, then resume.
-
-## Project layout
-
-```
-main.py           # single-file PySide6 app + ConversionWorker (yt-dlp wrapper)
-requirements.txt  # PySide6, yt-dlp, pycryptodome (+ ffmpeg system dep)
-CHANGES.md        # detailed dev notes for this session
-```
-
-## Tech
-
-`PySide6` (Qt) + `yt-dlp` + `ffmpeg` (`FFmpegExtractAudio`). Downloads run on a `QThread` via `moveToThread` with direct `started → worker.run_*` connection so the UI never freezes.
+On Windows, the portable executable is generated at `target/release/Soundverter.exe` (statically linked with `+crt-static` and embedded waveform icon).
 
 ## License
 
