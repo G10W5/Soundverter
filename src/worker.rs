@@ -1363,6 +1363,50 @@ mod tests {
         cursor.into_inner()
     }
 
+    fn read_http_path(stream: &mut std::net::TcpStream) -> String {
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        loop {
+            match stream.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        String::from_utf8_lossy(&buf)
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .unwrap_or("/")
+            .to_string()
+    }
+
+    fn write_http_response(
+        stream: &mut std::net::TcpStream,
+        status: u16,
+        ctype: &str,
+        extra: &str,
+        body: &[u8],
+    ) {
+        let hdr = format!(
+            "HTTP/1.1 {status} Resp\r\nContent-Type: {ctype}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(hdr.as_bytes());
+        let _ = stream.write_all(body);
+        let _ = stream.flush();
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+    }
+
     #[test]
     fn mock_playlist_stub_hydration_cancel_and_resume() {
         let wav_bytes = Arc::new(make_test_wav_bytes());
@@ -1384,14 +1428,8 @@ mod tests {
                 while !stop_c.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
-                            let mut buf = [0u8; 4096];
-                            let n = stream.read(&mut buf).unwrap_or(0);
-                            let req_str = String::from_utf8_lossy(&buf[..n]);
-                            let path = req_str
-                                .lines()
-                                .next()
-                                .and_then(|l| l.split_whitespace().nth(1))
-                                .unwrap_or("/");
+                            let path_owned = read_http_path(&mut stream);
+                            let path = path_owned.as_str();
                             let (status, ctype, body) = if path == "/" {
                                 (200, "text/html", b"<script src=\"/assets/app.js\"></script>".to_vec())
                             } else if path == "/assets/app.js" {
@@ -1419,12 +1457,7 @@ mod tests {
                             } else {
                                 (404, "text/plain", b"nope".to_vec())
                             };
-                            let hdr = format!(
-                                "HTTP/1.1 {status} OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                                body.len()
-                            );
-                            let _ = stream.write_all(hdr.as_bytes());
-                            let _ = stream.write_all(&body);
+                            write_http_response(&mut stream, status, ctype, "", &body);
                         }
                         Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(10));
@@ -1525,14 +1558,8 @@ mod tests {
             while !stop_c.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
-                        let mut buf = [0u8; 4096];
-                        let n = stream.read(&mut buf).unwrap_or(0);
-                        let req_str = String::from_utf8_lossy(&buf[..n]);
-                        let path = req_str
-                            .lines()
-                            .next()
-                            .and_then(|l| l.split_whitespace().nth(1))
-                            .unwrap_or("/");
+                        let path_owned = read_http_path(&mut stream);
+                        let path = path_owned.as_str();
                         let (status, ctype, extra, body) = if path == "/" {
                             (200, "text/html", "", b"<script src=\"/assets/app.js\"></script>".to_vec())
                         } else if path == "/assets/app.js" {
@@ -1551,12 +1578,7 @@ mod tests {
                         } else {
                             (404, "text/plain", "", b"nope".to_vec())
                         };
-                        let hdr = format!(
-                            "HTTP/1.1 {status} Resp\r\nContent-Type: {ctype}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
-                            body.len()
-                        );
-                        let _ = stream.write_all(hdr.as_bytes());
-                        let _ = stream.write_all(&body);
+                        write_http_response(&mut stream, status, ctype, extra, &body);
                     }
                     Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(10));

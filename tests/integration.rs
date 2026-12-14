@@ -32,7 +32,9 @@ fn make_wav_bytes() -> Vec<u8> {
 }
 
 fn read_http_request(stream: &mut std::net::TcpStream) -> (String, String) {
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let mut buf = Vec::new();
     let mut tmp = [0u8; 4096];
     let mut content_len = 0usize;
@@ -62,6 +64,7 @@ fn read_http_request(stream: &mut std::net::TcpStream) -> (String, String) {
                     }
                 }
             }
+            Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
     }
@@ -80,6 +83,22 @@ fn read_http_request(stream: &mut std::net::TcpStream) -> (String, String) {
         String::new()
     };
     (path, body)
+}
+
+fn write_http_response(
+    stream: &mut std::net::TcpStream,
+    status: u16,
+    ctype: &str,
+    body: &[u8],
+) {
+    let hdr = format!(
+        "HTTP/1.1 {status} OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(hdr.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+    let _ = stream.shutdown(std::net::Shutdown::Write);
 }
 
 #[test]
@@ -149,12 +168,7 @@ fn mock_single_track_hls_download_and_convert() {
                     } else {
                         (404, "text/plain", b"not found".to_vec())
                     };
-                    let hdr = format!(
-                        "HTTP/1.1 {status} OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    );
-                    let _ = stream.write_all(hdr.as_bytes());
-                    let _ = stream.write_all(&body);
+                    write_http_response(&mut stream, status, ctype, &body);
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(10));
@@ -257,12 +271,7 @@ fn mock_youtube_single_track_ranged_download_and_convert() {
                     } else {
                         (404, "text/plain", b"not found".to_vec())
                     };
-                    let hdr = format!(
-                        "HTTP/1.1 {status} OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    );
-                    let _ = stream.write_all(hdr.as_bytes());
-                    let _ = stream.write_all(&body);
+                    write_http_response(&mut stream, status, ctype, &body);
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(10));
@@ -420,12 +429,7 @@ fn mock_youtube_playlist_lockup_pagination_cancel_and_resume() {
                     } else {
                         (404, "text/plain", b"nope".to_vec())
                     };
-                    let hdr = format!(
-                        "HTTP/1.1 {status} OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    );
-                    let _ = stream.write_all(hdr.as_bytes());
-                    let _ = stream.write_all(&body);
+                    write_http_response(&mut stream, status, ctype, &body);
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(10));
@@ -466,7 +470,10 @@ fn mock_youtube_playlist_lockup_pagination_cancel_and_resume() {
         }
     });
 
-    assert!(errs1.iter().any(|m| m.contains("Cancelled")));
+    assert!(
+        errs1.iter().any(|m| m.contains("Cancelled")),
+        "expected Cancelled error, got: {errs1:?}"
+    );
     assert_eq!(hits_t1.load(Ordering::SeqCst), 1);
     assert_eq!(hits_t2.load(Ordering::SeqCst), 0);
 
