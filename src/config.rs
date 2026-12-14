@@ -85,8 +85,8 @@ impl Default for AppSettings {
             quality: Mp3Quality::K320,
             auth_mode: AuthMode::None,
             cached_client_id: None,
-            window_width: 700.0,
-            window_height: 620.0,
+            window_width: 760.0,
+            window_height: 680.0,
         }
     }
 }
@@ -124,11 +124,11 @@ impl AppSettings {
         if loaded.output_dir.as_os_str().is_empty() {
             loaded.output_dir = default_output_dir();
         }
-        if loaded.window_width < 640.0 {
-            loaded.window_width = 700.0;
+        if loaded.window_width < 660.0 {
+            loaded.window_width = 760.0;
         }
-        if loaded.window_height < 580.0 {
-            loaded.window_height = 620.0;
+        if loaded.window_height < 600.0 {
+            loaded.window_height = 680.0;
         }
         loaded
     }

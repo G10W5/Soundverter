@@ -3,6 +3,7 @@ use crate::config::AuthMode;
 use directories::BaseDirs;
 use directories::UserDirs;
 use rusqlite::{Connection, OpenFlags};
+use sha1::{Digest, Sha1};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,6 +18,40 @@ pub struct FirefoxProfile {
 pub struct SoundCloudAuth {
     pub oauth_token: Option<String>,
     pub cookie_header: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct YouTubeAuth {
+    pub cookie_header: Option<String>,
+    pub sapisid: Option<String>,
+}
+
+impl YouTubeAuth {
+    pub fn has_cookies(&self) -> bool {
+        self.cookie_header.as_deref().is_some_and(|c| !c.is_empty())
+    }
+
+    pub fn sapisidhash(&self, origin: &str) -> Option<String> {
+        let sapisid = self.sapisid.as_deref()?.trim();
+        if sapisid.is_empty() {
+            return None;
+        }
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mut hasher = Sha1::new();
+        hasher.update(format!("{ts} {sapisid} {origin}").as_bytes());
+        let digest = hasher.finalize();
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        Some(format!("SAPISIDHASH {ts}_{hex}"))
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuthBundle {
+    pub soundcloud: SoundCloudAuth,
+    pub youtube: YouTubeAuth,
 }
 
 struct TempDirGuard(PathBuf);
@@ -47,7 +82,12 @@ pub fn detect_firefox_profiles() -> Vec<FirefoxProfile> {
         #[cfg(target_os = "windows")]
         {
             if let Ok(appdata) = std::env::var("APPDATA") {
-                candidate_roots.push(PathBuf::from(appdata).join("Mozilla").join("Firefox").join("Profiles"));
+                candidate_roots.push(
+                    PathBuf::from(appdata)
+                        .join("Mozilla")
+                        .join("Firefox")
+                        .join("Profiles"),
+                );
             }
         }
         #[cfg(target_os = "linux")]
@@ -113,25 +153,44 @@ pub fn detect_firefox_profiles() -> Vec<FirefoxProfile> {
 }
 
 pub fn load_auth(mode: &AuthMode) -> Result<SoundCloudAuth, String> {
+    Ok(load_auth_bundle(mode)?.soundcloud)
+}
+
+pub fn load_auth_bundle(mode: &AuthMode) -> Result<AuthBundle, String> {
     match mode {
-        AuthMode::None => Ok(SoundCloudAuth::default()),
-        AuthMode::FirefoxProfile { path, .. } => load_from_firefox(path),
-        AuthMode::CookiesFile(path) => load_from_cookies_txt(path),
+        AuthMode::None => Ok(AuthBundle::default()),
+        AuthMode::FirefoxProfile { path, .. } => load_bundle_from_firefox(path),
+        AuthMode::CookiesFile(path) => load_bundle_from_cookies_txt(path),
         AuthMode::OAuthToken(token) => {
             let trimmed = token.trim().trim_matches('"').to_string();
-            if trimmed.is_empty() {
-                Ok(SoundCloudAuth::default())
+            let sc = if trimmed.is_empty() {
+                SoundCloudAuth::default()
             } else {
-                Ok(SoundCloudAuth {
+                SoundCloudAuth {
                     oauth_token: Some(trimmed),
                     cookie_header: None,
-                })
-            }
+                }
+            };
+            Ok(AuthBundle {
+                soundcloud: sc,
+                youtube: YouTubeAuth::default(),
+            })
         }
     }
 }
 
 pub fn load_from_firefox(profile_dir: &Path) -> Result<SoundCloudAuth, String> {
+    let bundle = load_bundle_from_firefox(profile_dir)?;
+    if bundle.soundcloud.cookie_header.is_none() && bundle.soundcloud.oauth_token.is_none() {
+        return Err(
+            "No soundcloud.com cookies found in that Firefox profile. Sign into soundcloud.com in Firefox first."
+                .to_string(),
+        );
+    }
+    Ok(bundle.soundcloud)
+}
+
+pub fn load_bundle_from_firefox(profile_dir: &Path) -> Result<AuthBundle, String> {
     let src_db = profile_dir.join("cookies.sqlite");
     if !src_db.is_file() {
         return Err(format!(
@@ -168,51 +227,48 @@ pub fn load_from_firefox(profile_dir: &Path) -> Result<SoundCloudAuth, String> {
         .map_err(|e| format!("Failed to open copied Firefox cookies DB: {e}"))?;
 
     let mut stmt = conn
-        .prepare("SELECT name, value FROM moz_cookies WHERE host LIKE '%soundcloud.com'")
+        .prepare(
+            "SELECT host, name, value FROM moz_cookies WHERE host LIKE '%soundcloud.com' OR host LIKE '%youtube.com'",
+        )
         .map_err(|e| format!("Failed to query moz_cookies: {e}"))?;
 
     let rows = stmt
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })
         .map_err(|e| format!("Failed to read Firefox cookies: {e}"))?;
 
-    let mut pairs = Vec::new();
-    let mut oauth_token = None;
-
+    let mut acc = CookieAccumulator::default();
     for row in rows {
-        let (name, value) = row.map_err(|e| format!("Cookie row read error: {e}"))?;
-        if name.is_empty() {
-            continue;
-        }
-        if name == "oauth_token" {
-            let cleaned = value.trim().trim_matches('"').to_string();
-            if !cleaned.is_empty() {
-                oauth_token = Some(cleaned);
-            }
-        }
-        pairs.push(format!("{name}={value}"));
+        let (host, name, value) = row.map_err(|e| format!("Cookie row read error: {e}"))?;
+        acc.push(&host, &name, &value);
     }
 
-    if pairs.is_empty() {
-        return Err(
-            "No soundcloud.com cookies found in that Firefox profile. Sign into soundcloud.com in Firefox first."
-                .to_string(),
-        );
-    }
-
-    Ok(SoundCloudAuth {
-        oauth_token,
-        cookie_header: Some(pairs.join("; ")),
-    })
+    acc.finish(
+        "No soundcloud.com or youtube.com cookies found in that Firefox profile. Sign into SoundCloud or YouTube in Firefox first.",
+    )
 }
 
 pub fn load_from_cookies_txt(path: &Path) -> Result<SoundCloudAuth, String> {
+    let bundle = load_bundle_from_cookies_txt(path)?;
+    if bundle.soundcloud.cookie_header.is_none() && bundle.soundcloud.oauth_token.is_none() {
+        return Err(format!(
+            "No soundcloud.com cookies found in {}.",
+            path.display()
+        ));
+    }
+    Ok(bundle.soundcloud)
+}
+
+pub fn load_bundle_from_cookies_txt(path: &Path) -> Result<AuthBundle, String> {
     let raw = fs::read_to_string(path)
         .map_err(|e| format!("Failed to read cookies file {}: {e}", path.display()))?;
 
-    let mut pairs = Vec::new();
-    let mut oauth_token = None;
+    let mut acc = CookieAccumulator::default();
 
     for line in raw.lines() {
         let trimmed = line.trim();
@@ -231,37 +287,70 @@ pub fn load_from_cookies_txt(path: &Path) -> Result<SoundCloudAuth, String> {
         if fields.len() < 7 {
             continue;
         }
-        let domain = fields[0].trim().to_ascii_lowercase();
-        let bare = domain.trim_start_matches('.');
-        if bare != "soundcloud.com" && !bare.ends_with(".soundcloud.com") {
-            continue;
-        }
+        acc.push(fields[0].trim(), fields[5].trim(), fields[6].trim());
+    }
 
-        let name = fields[5].trim();
-        let value = fields[6].trim();
+    acc.finish(&format!(
+        "No soundcloud.com or youtube.com cookies found in {}.",
+        path.display()
+    ))
+}
+
+#[derive(Default)]
+struct CookieAccumulator {
+    sc_pairs: Vec<String>,
+    sc_oauth: Option<String>,
+    yt_pairs: Vec<String>,
+    yt_sapisid: Option<String>,
+    yt_3p_sapisid: Option<String>,
+}
+
+impl CookieAccumulator {
+    fn push(&mut self, host: &str, name: &str, value: &str) {
         if name.is_empty() {
-            continue;
+            return;
         }
-        if name == "oauth_token" {
-            let cleaned = value.trim_matches('"').to_string();
-            if !cleaned.is_empty() {
-                oauth_token = Some(cleaned);
+        let bare = host.trim().to_ascii_lowercase();
+        let bare = bare.trim_start_matches('.');
+        if bare == "soundcloud.com" || bare.ends_with(".soundcloud.com") {
+            if name == "oauth_token" {
+                let cleaned = value.trim().trim_matches('"').to_string();
+                if !cleaned.is_empty() {
+                    self.sc_oauth = Some(cleaned);
+                }
             }
+            self.sc_pairs.push(format!("{name}={value}"));
+        } else if bare == "youtube.com" || bare.ends_with(".youtube.com") {
+            if name == "SAPISID" {
+                let cleaned = value.trim().trim_matches('"').to_string();
+                if !cleaned.is_empty() {
+                    self.yt_sapisid = Some(cleaned);
+                }
+            } else if name == "__Secure-3PAPISID" {
+                let cleaned = value.trim().trim_matches('"').to_string();
+                if !cleaned.is_empty() {
+                    self.yt_3p_sapisid = Some(cleaned);
+                }
+            }
+            self.yt_pairs.push(format!("{name}={value}"));
         }
-        pairs.push(format!("{name}={value}"));
     }
 
-    if pairs.is_empty() {
-        return Err(format!(
-            "No soundcloud.com cookies found in {}.",
-            path.display()
-        ));
+    fn finish(self, empty_err: &str) -> Result<AuthBundle, String> {
+        if self.sc_pairs.is_empty() && self.yt_pairs.is_empty() {
+            return Err(empty_err.to_string());
+        }
+        Ok(AuthBundle {
+            soundcloud: SoundCloudAuth {
+                oauth_token: self.sc_oauth,
+                cookie_header: (!self.sc_pairs.is_empty()).then(|| self.sc_pairs.join("; ")),
+            },
+            youtube: YouTubeAuth {
+                cookie_header: (!self.yt_pairs.is_empty()).then(|| self.yt_pairs.join("; ")),
+                sapisid: self.yt_sapisid.or(self.yt_3p_sapisid),
+            },
+        })
     }
-
-    Ok(SoundCloudAuth {
-        oauth_token,
-        cookie_header: Some(pairs.join("; ")),
-    })
 }
 
 #[cfg(test)]
@@ -269,7 +358,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_netscape_cookies_txt_with_httponly_and_oauth() {
+    fn parses_netscape_cookies_txt_with_sc_and_yt_and_sapisidhash() {
         let dir = std::env::temp_dir().join(format!("sv_test_cookies_{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         let file = dir.join("cookies.txt");
@@ -278,21 +367,41 @@ mod tests {
 .example.com\tTRUE\t/\tFALSE\t0\tignored\t123
 .soundcloud.com\tTRUE\t/\tTRUE\t1900000000\tsc_anonymous_id\t\"anon-1\"
 #HttpOnly_.soundcloud.com\tTRUE\t/\tTRUE\t1900000000\toauth_token\t2-299999-123456-abcDEF
+.youtube.com\tTRUE\t/\tTRUE\t1900000000\tSAPISID\tsapisid-val-123
+#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1900000000\tSID\tyt-sid-abc
 ";
         fs::write(&file, content).unwrap();
 
-        let auth = load_from_cookies_txt(&file).unwrap();
+        let bundle = load_bundle_from_cookies_txt(&file).unwrap();
         let _ = fs::remove_dir_all(&dir);
 
-        assert_eq!(auth.oauth_token.as_deref(), Some("2-299999-123456-abcDEF"));
-        let hdr = auth.cookie_header.unwrap();
-        assert!(hdr.contains("sc_anonymous_id=\"anon-1\""));
-        assert!(hdr.contains("oauth_token=2-299999-123456-abcDEF"));
-        assert!(!hdr.contains("ignored"));
+        assert_eq!(
+            bundle.soundcloud.oauth_token.as_deref(),
+            Some("2-299999-123456-abcDEF")
+        );
+        let sc_hdr = bundle.soundcloud.cookie_header.unwrap();
+        assert!(sc_hdr.contains("sc_anonymous_id=\"anon-1\""));
+        assert!(sc_hdr.contains("oauth_token=2-299999-123456-abcDEF"));
+        assert!(!sc_hdr.contains("yt-sid-abc"));
+
+        assert_eq!(bundle.youtube.sapisid.as_deref(), Some("sapisid-val-123"));
+        let yt_hdr = bundle.youtube.cookie_header.as_deref().unwrap();
+        assert!(yt_hdr.contains("SAPISID=sapisid-val-123"));
+        assert!(yt_hdr.contains("SID=yt-sid-abc"));
+        assert!(!yt_hdr.contains("ignored"));
+
+        let hash_hdr = bundle.youtube.sapisidhash("https://www.youtube.com").unwrap();
+        assert!(hash_hdr.starts_with("SAPISIDHASH "));
+        let (_ts, hex) = hash_hdr
+            .strip_prefix("SAPISIDHASH ")
+            .unwrap()
+            .split_once('_')
+            .unwrap();
+        assert_eq!(hex.len(), 40);
     }
 
     #[test]
-    fn loads_firefox_cookies_sqlite_copy_safely() {
+    fn loads_firefox_cookies_sqlite_copy_safely_for_sc_and_yt() {
         let dir = std::env::temp_dir().join(format!("sv_test_ff_{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         let db_path = dir.join("cookies.sqlite");
@@ -314,18 +423,33 @@ mod tests {
         .unwrap();
         conn.execute(
             "INSERT INTO moz_cookies (name, value, host) VALUES (?1, ?2, ?3)",
+            ("__Secure-3PAPISID", "yt-3p-sap", ".youtube.com"),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO moz_cookies (name, value, host) VALUES (?1, ?2, ?3)",
             ("other", "nope", ".github.com"),
         )
         .unwrap();
         drop(conn);
 
-        let auth = load_from_firefox(&dir).unwrap();
+        let bundle = load_bundle_from_firefox(&dir).unwrap();
         let _ = fs::remove_dir_all(&dir);
 
-        assert_eq!(auth.oauth_token.as_deref(), Some("2-test-token-999"));
-        let hdr = auth.cookie_header.unwrap();
-        assert!(hdr.contains("oauth_token=2-test-token-999"));
-        assert!(hdr.contains("sc_session=xyz"));
-        assert!(!hdr.contains("other=nope"));
+        assert_eq!(
+            bundle.soundcloud.oauth_token.as_deref(),
+            Some("2-test-token-999")
+        );
+        let sc_hdr = bundle.soundcloud.cookie_header.unwrap();
+        assert!(sc_hdr.contains("oauth_token=2-test-token-999"));
+        assert!(sc_hdr.contains("sc_session=xyz"));
+        assert!(!sc_hdr.contains("other=nope"));
+
+        assert_eq!(bundle.youtube.sapisid.as_deref(), Some("yt-3p-sap"));
+        assert!(bundle
+            .youtube
+            .cookie_header
+            .unwrap()
+            .contains("__Secure-3PAPISID=yt-3p-sap"));
     }
 }

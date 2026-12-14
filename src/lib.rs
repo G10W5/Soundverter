@@ -3,5 +3,7 @@ pub mod audio;
 pub mod auth;
 pub mod config;
 pub mod soundcloud;
+pub mod source;
 pub mod theme;
 pub mod worker;
+pub mod youtube;

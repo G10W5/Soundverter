@@ -19,7 +19,7 @@ fn main() {
     res.set("ProductName", "Soundverter");
     res.set(
         "FileDescription",
-        "Soundverter — SoundCloud to MP3/WAV Converter",
+        "Soundverter — SoundCloud, YouTube & YouTube Music to MP3/WAV Converter",
     );
 
     if let Err(err) = res.compile() {

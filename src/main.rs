@@ -3,7 +3,7 @@
 use eframe::egui;
 use soundverter::app::SoundverterApp;
 use soundverter::config::AppSettings;
-use soundverter::theme::generate_icon_rgba;
+use soundverter::theme::{configure_fonts, generate_icon_rgba};
 use std::sync::Arc;
 
 fn main() -> eframe::Result<()> {
@@ -19,7 +19,7 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("Soundverter")
             .with_inner_size([settings.window_width, settings.window_height])
-            .with_min_inner_size([640.0, 580.0])
+            .with_min_inner_size([660.0, 600.0])
             .with_icon(icon),
         ..Default::default()
     };
@@ -27,6 +27,9 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Soundverter",
         options,
-        Box::new(|cc| Ok(Box::new(SoundverterApp::new(cc)))),
+        Box::new(|cc| {
+            configure_fonts(&cc.egui_ctx);
+            Ok(Box::new(SoundverterApp::new(cc)))
+        }),
     )
 }

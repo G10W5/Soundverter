@@ -48,15 +48,30 @@ pub fn decode_audio(bytes: Vec<u8>, ext_hint: Option<&str>) -> Result<DecodedPcm
     };
 
     let mut format = probed.format;
+    let codecs = symphonia::default::get_codecs();
     let track = format
         .tracks()
         .iter()
-        .find(|t| t.codec_params.codec != symphonia::core::codecs::CODEC_TYPE_NULL)
+        .find(|t| {
+            t.codec_params.codec != symphonia::core::codecs::CODEC_TYPE_NULL
+                && (t.codec_params.channels.is_some() || t.codec_params.sample_rate.is_some())
+                && codecs
+                    .make(&t.codec_params, &DecoderOptions::default())
+                    .is_ok()
+        })
+        .or_else(|| {
+            format.tracks().iter().find(|t| {
+                t.codec_params.codec != symphonia::core::codecs::CODEC_TYPE_NULL
+                    && codecs
+                        .make(&t.codec_params, &DecoderOptions::default())
+                        .is_ok()
+            })
+        })
         .ok_or_else(|| "No supported audio track found in stream".to_string())?;
 
     let track_id = track.id;
     let codec_params = track.codec_params.clone();
-    let mut decoder = symphonia::default::get_codecs()
+    let mut decoder = codecs
         .make(&codec_params, &DecoderOptions::default())
         .map_err(|e| format!("Failed creating audio decoder: {e}"))?;
 
@@ -394,6 +409,11 @@ mod tests {
             encode_mp3(&decoded_wav, bitrate, &meta, &mp3_path).unwrap();
 
             let mp3_bytes = fs::read(&mp3_path).unwrap();
+            let stripped = crate::youtube::strip_leading_id3(&mp3_bytes);
+            assert!(stripped.len() < mp3_bytes.len());
+            let decoded_stripped = decode_audio(stripped.to_vec(), Some("mp3")).unwrap();
+            assert!(decoded_stripped.samples.len() > 80000);
+
             let decoded_mp3 = decode_audio(mp3_bytes, Some("mp3")).unwrap();
             assert_eq!(decoded_mp3.channels, 2);
             assert_eq!(decoded_mp3.sample_rate, 44100);
